@@ -52,6 +52,14 @@ DEFAULT_METRICS = [
     Metric("auc_roc", "AUROC $\\uparrow$", "max"),
     Metric("ap_errors", "AP (Err.) $\\uparrow$", "max"),
     Metric("ap_errors_norm", "AP $\\uparrow$", "max"),
+    # post-training comparison (GSM8K few-shot)
+    Metric("frac_conf_ge_0999", "Conf $\\geq 0.999$ $\\downarrow$", "min",
+           ndigits=1, as_percent=True),
+    Metric("conf_minus_acc", "Conf$-$Acc $\\downarrow$", "min"),
+    Metric("verb_auc_roc", "Verb. AUROC $\\uparrow$", "max"),
+    Metric("log_auc_roc", "Log AUROC $\\uparrow$", "max"),
+    Metric("verb_ece", "Verb. ECE $\\downarrow$", "min"),
+    Metric("log_ece", "Log ECE $\\downarrow$", "min"),
 ]
 
 # CSV column used as the row label, plus how CSV values map to display labels
@@ -104,11 +112,14 @@ def build_table(
     caption: str,
     label: str,
     note: str,
+    label_header: str = "Prompt",
+    font: str | None = None,
+    tabcolsep: float | None = None,
 ) -> str:
     n_cols = 1 + len(metrics)  # prompt label + one column per metric
     col_spec = "l" + "c" * len(metrics)
 
-    header_row = " & ".join(["\\textbf{Prompt}"] + [f"\\textbf{{{m.label}}}" for m in metrics])
+    header_row = " & ".join([f"\\textbf{{{label_header}}}"] + [f"\\textbf{{{m.label}}}" for m in metrics])
 
     lines: list[str] = []
     lines.append(f"\\begin{{longtable}}{{{col_spec}}}")
@@ -181,7 +192,14 @@ def build_table(
             + note + "}} \\\\"
         )
     lines.append("\\end{longtable}")
-    return "\n".join(lines) + "\n"
+    tex = "\n".join(lines) + "\n"
+    if font or tabcolsep is not None:
+        # Wrap the whole table: longtable ignores font/\tabcolsep commands applied inside it.
+        prefix = "{\\" + (font or "normalsize")
+        if tabcolsep is not None:
+            prefix += f"\\setlength{{\\tabcolsep}}{{{tabcolsep}pt}}"
+        tex = prefix + "\n" + tex + "}\n"
+    return tex
 
 
 # ---------------------------------------------------------------------------
@@ -218,6 +236,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help=f"column used for the italic subgroup headers (default: {DEFAULT_SUBGROUP_COL})")
     parser.add_argument("--label", default=DEFAULT_PROMPT_COL,
                         help=f"column used for row labels (default: {DEFAULT_PROMPT_COL})")
+    parser.add_argument("--label-header", default="Prompt",
+                        help="header text for the row-label column (default: 'Prompt')")
+    parser.add_argument("--font", choices=["small", "footnotesize", "scriptsize"],
+                        default=None,
+                        help="shrink the whole table to this font size")
+    parser.add_argument("--tabcolsep", type=float, default=None,
+                        help="set the inter-column padding in points (default: 6pt)")
     parser.add_argument("--se-suffix", default=DEFAULT_SE_SUFFIX,
                         help=f"suffix that names SE columns (default: {DEFAULT_SE_SUFFIX!r})")
     parser.add_argument("--caption", default=None,
@@ -258,6 +283,9 @@ def main(argv: list[str] | None = None) -> int:
         caption=caption,
         label=label,
         note=None if args.no_note else note,
+        label_header=args.label_header,
+        font=args.font,
+        tabcolsep=args.tabcolsep,
     )
 
     if args.output is None:

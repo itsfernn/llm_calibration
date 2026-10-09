@@ -48,6 +48,8 @@ results/
 
 scripts/
   csv_to_latex_table.py   Convert a metrics CSV into a LaTeX longtable (thesis tables)
+  prepare_mhqa_tables.py  Add normalized error-detection AP to verb_metrics_full.csv
+  prepare_qwen_tables.py  Build the thesis table CSVs from the raw Qwen3 metrics
 ```
 
 ## Setup
@@ -76,6 +78,9 @@ of where marimo is launched from.
 - MHQA run data → `experiments/mhqa/run.py` (needs API keys)
 - Qwen run data → `experiments/qwen/run.py` (needs local model checkpoints)
 - Metric tables → `scripts/csv_to_latex_table.py results/tables/verb_metrics_full.csv ...`
+  - MHQA table CSV → `scripts/prepare_mhqa_tables.py` (adds `ap_errors_norm`)
+  - Qwen3 table CSVs → `scripts/prepare_qwen_tables.py` (also writes the
+    reasoning-effort endpoint CSV used by the main-text table)
 - Figures → the marimo notebooks save plots into `results/figures/`
 
 ## Data provenance & known quirks

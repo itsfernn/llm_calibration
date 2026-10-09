@@ -62,7 +62,11 @@ def calculate_metrics(y_true, y_conf, ece="binned", n_bins=10):
 
     Returns
     -------
-    dict with keys: ece[, d_ece], brier, ap_success, ap_errors, auc_roc, acc, nll
+    dict with keys: ece[, d_ece], brier, ap_success, ap_errors, auc_roc, acc,
+    ap_success_norm, ap_errors_norm. The ``*_norm`` entries are the average
+    precision re-scaled so that a random ranker scores 0 and a perfect ranker
+    scores 1: ``(ap - prevalence) / (1 - prevalence)``, with prevalence
+    ``acc`` for successes and ``1 - acc`` for errors.
     """
     y_true = np.asarray(y_true)
     y_conf = np.asarray(y_conf)
@@ -87,9 +91,14 @@ def calculate_metrics(y_true, y_conf, ece="binned", n_bins=10):
     metrics["acc"] = y_true.mean()
     # metrics["nll"] = log_loss(y_true, y_conf) # remove
 
-    metrics["ap_success_norm"] = metrics["ap_success"] / (metrics["acc"] + 1e-8)
-    metrics["ap_errors_norm"] = metrics["ap_errors"] / (1 - metrics["acc"] + 1e-8)
+    # Normalized AP: min-max rescaling against the random-ranker baseline.
+    # Target y = 1 for CORRECT predictions (prevalence = acc).
+    pi = metrics["acc"]
+    metrics["ap_success_norm"] = (metrics["ap_success"] - pi) / (1 - pi + 1e-8)
 
+    # Target y = 1 for ERRORS / MISCLASSIFICATIONS (prevalence = 1 - acc).
+    pi = 1.0 - metrics["acc"]
+    metrics["ap_errors_norm"] = (metrics["ap_errors"] - pi) / (1 - pi + 1e-8)
     return metrics
 
 

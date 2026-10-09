@@ -112,8 +112,11 @@ def label(run: dict) -> str:
 
 def run_metrics(run: dict, n_bootstrap=1000) -> dict:
     df = run["df"]
-    out = {"run": run["meta"]["run"] if "run" in run["meta"] else run["meta"]["timestamp"],
-           "model": run["meta"]["model"], "n": len(df)}
+    meta = run["meta"]
+    out = {"run": meta.get("run", meta["timestamp"]),
+           "model": meta["model"],
+           "strict": bool(meta.get("strict", False)),
+           "n": len(df)}
 
     out["n_parsed_verb"] = int(df["verb_conf"].notna().sum())
     out["n_parsed_pred"] = int(df["prediction"].notna().sum())
@@ -126,14 +129,33 @@ def run_metrics(run: dict, n_bootstrap=1000) -> dict:
         out["frac_conf_ge_0999"] = (vc >= 0.999).mean()
         out["n_unique_verb_conf"] = vc.round(2).nunique()
 
-    # accuracy and correctness gap (on rows with a parsed prediction)
-    pred_ok = df[df["prediction"].notna()]
-    if len(pred_ok):
-        acc = pred_ok["correct"].mean()
-        out["acc"] = acc
-        out["n_correct"] = int(pred_ok["correct"].sum())
-        if len(vc):
-            out["conf_minus_acc"] = vc.mean() - acc
+    # accuracy and confidence--accuracy gap, with bootstrap SEs
+    # (bootstrap over the joint (correct, verb_conf) pairs)
+    valid = df["prediction"].notna()
+    paired = valid & df["verb_conf"].notna()
+    y_true_all = np.asarray(df.loc[valid, "correct"], dtype=float)
+    y_true = np.asarray(df.loc[paired, "correct"], dtype=float)
+    y_conf = np.asarray(df.loc[paired, "verb_conf"], dtype=float)
+
+    out["acc"] = y_true_all.mean() if len(y_true_all) else float("nan")
+    out["n_correct"] = int(y_true_all.sum()) if len(y_true_all) else 0
+
+    if len(y_conf):
+        rng = np.random.default_rng(42)
+        boots = np.empty((n_bootstrap, 4))
+        for j in range(n_bootstrap):
+            idx = rng.integers(0, len(y_conf), len(y_conf))
+            c = y_conf[idx].mean()
+            a = y_true[idx].mean()
+            boots[j] = (a, c, c - a, (y_conf[idx] >= 0.999).mean())
+        for j, name in enumerate(["acc", "mean_verb_conf", "conf_minus_acc",
+                                 "frac_conf_ge_0999"]):
+            out[name] = boots[:, j].mean()
+            out[f"{name}_se"] = boots[:, j].std(ddof=1)
+    else:
+        out["mean_verb_conf"] = float("nan")
+        out["frac_conf_ge_0999"] = float("nan")
+        out["conf_minus_acc"] = float("nan")
 
     # metric suite for each channel (bootstrap SEs); correctness is only
     # meaningful on rows with a parsed prediction
@@ -157,6 +179,45 @@ def run_metrics(run: dict, n_bootstrap=1000) -> dict:
     return out
 
 
+def combined_reliability_figure(runs: list, path: Path) -> None:
+    """2x2 reliability diagram: rows = model, cols = verb/log channel."""
+    # latest (strict) run per model, ordered aligned then base
+    latest = {}
+    for run in runs:
+        latest[run["meta"]["model"]] = run  # later runs overwrite (sorted by path)
+    order = sorted(
+        latest.values(),
+        key=lambda r: 1 if r["meta"]["model"].endswith("-Base") else 0,
+    )
+    fig, axes = plt.subplots(2, 2, figsize=(11, 8.6))
+    for i, run in enumerate(order):
+        df = run["df"]
+        short = "Base" if run["meta"]["model"].endswith("-Base") else "Instruct"
+        for j, (conf_col, title) in enumerate(
+            [("verb_conf", "Verbalized Confidence"), ("log_conf", "Log Probabilities")]
+        ):
+            ax = axes[i, j]
+            valid = df["prediction"].notna() & df[conf_col].notna()
+            sub = df[valid]
+            ax.plot([0, 1], [0, 1], "k--", alpha=0.6)
+            if len(sub) >= 10:
+                bins = compute_equal_frequency_bin_stats(
+                    y_true=sub["correct"], y_prob=sub[conf_col], n_bins=10
+                )
+                ax.plot(bins["mean_conf"], bins["mean_y"], "o-", linewidth=2,
+                        markersize=6)
+            ax.set_xlim(0, 1)
+            ax.set_ylim(0, 1)
+            ax.set_title(f"{short} - {title}", weight="bold")
+            ax.set_xlabel("Confidence")
+            ax.set_ylabel("Accuracy")
+            ax.grid(True, linestyle=":", alpha=0.5)
+    fig.suptitle("GSM8K few-shot (strict): base vs. aligned", weight="bold", fontsize=14)
+    fig.tight_layout()
+    fig.savefig(path, bbox_inches="tight")
+    plt.close(fig)
+
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -169,6 +230,8 @@ def main() -> None:
 
     rows = [run_metrics(r) for r in runs]
     table = pd.DataFrame(rows)
+    # newest run per model first
+    table = table.sort_values(["model", "run"], ascending=[True, False])
 
     # readable printout
     pd.set_option("display.width", 220)
@@ -186,7 +249,68 @@ def main() -> None:
     for run in runs:
         fig_path = fig_dir / f"qwen_fewshot_{label(run)}_reliability.png"
         reliability_figure(run, fig_path)
-        print(f"saved {fig_path}")
+    combined_reliability_figure(runs, fig_dir / "qwen_fewshot_combined_reliability.png")
+    print(f"saved {fig_dir}/qwen_fewshot_*_reliability.png")
+
+    # thesis-facing CSV: latest strict run per model, selected columns with SEs
+    keep = ["model", "strict", "acc", "acc_se", "frac_conf_ge_0999",
+            "frac_conf_ge_0999_se", "conf_minus_acc", "conf_minus_acc_se",
+            "verb_auc_roc", "verb_auc_roc_se", "log_auc_roc", "log_auc_roc_se",
+            "verb_ece", "verb_ece_se", "log_ece", "log_ece_se"]
+    strict = table[table["strict"]]
+    thesis = strict.drop_duplicates("model", keep="first").reset_index(drop=True)
+    thesis["model"] = thesis["model"].map(
+        lambda m: "Base" if m.endswith("-Base") else "Instruct")
+    thesis.insert(0, "dataset", "Qwen3-8B (3-shot, strict)")
+
+    thesis.reindex(columns=["dataset"] + keep).to_csv(
+        repo_root() / "results" / "tables" / "qwen_fewshot_thesis.csv", index=False
+    )
+    print("saved qwen_fewshot_thesis.csv")
+
+    # Long-format thesis CSV: one row per (model, confidence channel), so the
+    # verbalized and log-probability metrics occupy separate rows instead of
+    # interleaved columns. Verbalized-only confidence diagnostics are left
+    # missing on the log rows.
+    long_rows = []
+    for _, r in thesis.iterrows():
+        for ch, channel in [
+            ("verb", "Verbalized Confidence"),
+            ("log", "Log Probabilities"),
+        ]:
+            long_rows.append(
+                {
+                    "dataset": r["dataset"],
+                    "model": r["model"],
+                    "channel": channel,
+                    "acc": r["acc"],
+                    "acc_se": r["acc_se"],
+                    "ece": r[f"{ch}_ece"],
+                    "ece_se": r[f"{ch}_ece_se"],
+                    "brier": r[f"{ch}_brier"],
+                    "brier_se": r[f"{ch}_brier_se"],
+                    "auc_roc": r[f"{ch}_auc_roc"],
+                    "auc_roc_se": r[f"{ch}_auc_roc_se"],
+                    "ap_errors_norm": r[f"{ch}_ap_errors_norm"],
+                    "ap_errors_norm_se": r[f"{ch}_ap_errors_norm_se"],
+                    "conf_minus_acc": r["conf_minus_acc"] if ch == "verb" else np.nan,
+                    "conf_minus_acc_se": r["conf_minus_acc_se"] if ch == "verb" else np.nan,
+                    "frac_conf_ge_0999": r["frac_conf_ge_0999"] if ch == "verb" else np.nan,
+                    "frac_conf_ge_0999_se": r["frac_conf_ge_0999_se"] if ch == "verb" else np.nan,
+                }
+            )
+    long = pd.DataFrame(long_rows)
+    long_csv = repo_root() / "results" / "tables" / "qwen_fewshot_metrics_long.csv"
+    long.to_csv(long_csv, index=False)
+    print(f"saved {long_csv}")
+
+    # per-model signature comparison (latest run per model)
+    print("\n=== signature comparison (latest run per model) ===")
+    sig_cols = ["strict", "acc", "mean_verb_conf", "frac_conf_ge_0999",
+                "n_unique_verb_conf", "conf_minus_acc",
+                "verb_auc_roc", "log_auc_roc", "verb_ece", "log_ece"]
+    latest = table.drop_duplicates("model", keep="first")
+    print(latest[sig_cols].round(3).to_string(index=False))
     print("\n=== notes ===")
     for _, r in table.iterrows():
         if r["frac_verb_conf"] < 0.5:

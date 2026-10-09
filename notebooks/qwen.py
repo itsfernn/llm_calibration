@@ -204,7 +204,7 @@ def get_bootstrap_metrics(df, conf_type="verb", n_bootstrap=1000, n_bins=10):
 
 @app.cell
 def _(prompt_types_df):
-    with mo.persistent_cache("prompt_types_metrics"):
+    with mo.persistent_cache("prompt_types_metrics_v2"):
         prompt_types_metric_df = get_bootstrap_metrics(prompt_types_df, n_bootstrap=1000)
     prompt_types_metric_df
     return (prompt_types_metric_df,)
@@ -318,7 +318,11 @@ def _(index_name_mapping, metric_mapping):
 
 @app.cell
 def _(format_summary_table, prompt_types_metric_df):
-    format_summary_table(prompt_types_metric_df, indices=["type"])
+    format_summary_table(
+        prompt_types_metric_df,
+        indices=["type"],
+        metrics=["acc", "ece", "brier", "auc_roc", "ap_errors_norm"],
+    )
     return
 
 
@@ -366,6 +370,7 @@ def _(thinking_comp_boot_metrics_verb, thinking_comp_df):
     thinking_comp_plot_df = pd.concat(
         [
             thinking_comp_df["n_thinking_tokens"].reset_index(drop=True),
+            thinking_comp_df["max_thinking_tokens"].reset_index(drop=True),
             thinking_comp_boot_metrics_verb], 
         axis = 1
     )
@@ -383,54 +388,11 @@ def _(plot_reliability_diagrams, thinking_comp_df):
 
 
 @app.cell
-def _(metric_mapping, thinking_comp_plot_df):
-    # 1. Melt the DataFrame to convert metric columns into rows
-    _df_melted = thinking_comp_plot_df.melt(
-        id_vars=["n_thinking_tokens"],
-        value_vars=["acc", "auc_roc"],
-        var_name="metric",
-        value_name="value",
-    )
+def _(plot_calibration_vs_accuracy, plot_thinking_budget_curves, thinking_comp_plot_df):
+    budget_fig = plot_thinking_budget_curves(thinking_comp_plot_df)
+    accuracy_fig = plot_calibration_vs_accuracy(thinking_comp_plot_df)
 
-    _df_melted2 = thinking_comp_plot_df.melt(
-        id_vars=[ "acc"],
-        value_vars=["ece", "brier"],
-        var_name="metric",
-        value_name="value",
-    )
-
-    # 2. Map the technical metric names to clean, human-readable titles
-    _df_melted["metric_label"] = _df_melted["metric"].map(metric_mapping)
-
-    # 3. Create a single figure and draw all lines differentiated by hue
-    _fig, _ax = plt.subplots()
-    sns.lineplot(
-        data=_df_melted,
-        x="n_thinking_tokens",
-        y="value",
-        hue="metric",
-        marker="o",
-        ax=_ax,
-    )
-
-    _fig2, _ax2 = plt.subplots()
-    sns.lineplot(
-        data=_df_melted2,
-        x="acc",
-        y="value",
-        hue="metric",
-        marker="o",
-        ax=_ax2,
-    )
-
-    _ax.set_title("Metrics vs. Number of Thinking Tokens")
-    _ax.set_xlabel("Number of Thinking Tokens")
-    _ax.set_ylabel("Value")
-
-    plt.close(_fig)  # Prevents stray auto-displays in marimo
-
-    # Display the single combined figure
-    mo.hstack([_fig, _fig2])
+    mo.vstack([budget_fig, accuracy_fig])
     return
 
 
@@ -469,9 +431,11 @@ def _(format_summary_table, thinking_comp_plot_df):
 @app.cell(hide_code=True)
 def _():
     mo.md(r"""
-    Improvements across the board. Increased ECE might again be a sign of higher accuracy
-
-    > idea: vary max thinking tokens, map acc vs. ece_df
+    Two views of the same dose-response. The left figure sweeps the thinking
+    budget and shows accuracy and AUROC; the right figure plots the calibration
+    error against accuracy, with the $1 - \mathrm{Acc}$ line as the reference for a
+    maximally confident model. ECE and Brier sit on that line; they improve
+    because accuracy improves, while AUROC does not follow it.
     """)
     return
 
@@ -804,7 +768,237 @@ def plot_metric_vs_size(
 
 
 @app.function
-def export_thesis_artifacts(main_plot_df, main_df, metric_mapping, out_dir=None):
+def label_thinking_budget(plot_df):
+    """Sort thinking-budget runs by realized tokens and label each budget cap."""
+
+    def budget_label(budget):
+        if budget <= 0:
+            return "No thinking"
+        if budget >= 1000:
+            return "Full reasoning"
+        return f"{budget:.0f}"
+
+    df = plot_df.copy()
+    df["max_thinking_tokens"] = df["max_thinking_tokens"].astype(float)
+    df["budget_label"] = df["max_thinking_tokens"].apply(budget_label)
+    return df.sort_values("n_thinking_tokens").reset_index(drop=True)
+
+
+@app.function
+def plot_thinking_budget_curves(plot_df, figsize=(12.4, 4.6), dpi=110):
+    """Dose-response of verbalized-confidence metrics to the thinking budget.
+
+    Left panel: task performance and discrimination. Accuracy and normalized
+    error-detection AP share the left axis; AUROC gets its own right axis
+    (0.5--1) so that its much smaller spread stays readable. Right panel:
+    calibration against accuracy (ECE, Brier score), with the budget caps on a
+    secondary top axis. Left-panel runs are placed at the realized mean token
+    count and labelled with the budget cap; bands are 95% bootstrap CIs.
+    """
+    df = label_thinking_budget(plot_df)
+
+    fig, axes = plt.subplots(1, 2, figsize=figsize, dpi=dpi)
+
+    # --- Left panel: accuracy + normalized error AP (left), AUROC (right) ---
+    ax = axes[0]
+    for metric, label, color, marker in [
+        ("acc", "Accuracy", "#4A6984", "o"),
+        ("ap_errors_norm", "Normalized error AP", "#8C5A9E", "^"),
+    ]:
+        ax.fill_between(
+            df["n_thinking_tokens"],
+            df[f"{metric}_ci_lower"],
+            df[f"{metric}_ci_upper"],
+            color=color,
+            alpha=0.18,
+            linewidth=0,
+        )
+        ax.plot(
+            df["n_thinking_tokens"],
+            df[metric],
+            color=color,
+            marker=marker,
+            markersize=7,
+            markeredgecolor="white",
+            markeredgewidth=0.8,
+            linewidth=2.4,
+            label=label,
+        )
+    ax.set_ylim(0.0, 1.0)
+    ax.set_xticks(df["n_thinking_tokens"])
+    ax.set_xticklabels(df["budget_label"], fontsize=9)
+    ax.set_xlabel("Thinking budget — mean tokens")
+    ax.set_ylabel("Accuracy / normalized AP")
+    ax.grid(True, linestyle=":", alpha=0.6)
+    ax.set_axisbelow(True)
+
+    auroc_ax = ax.twinx()
+    auroc_ax.fill_between(
+        df["n_thinking_tokens"],
+        df["auc_roc_ci_lower"],
+        df["auc_roc_ci_upper"],
+        color="#6C9A8B",
+        alpha=0.18,
+        linewidth=0,
+    )
+    auroc_ax.plot(
+        df["n_thinking_tokens"],
+        df["auc_roc"],
+        color="#6C9A8B",
+        marker="o",
+        markersize=7,
+        markeredgecolor="white",
+        markeredgewidth=0.8,
+        linewidth=2.4,
+        label="AUROC",
+    )
+    auroc_ax.set_ylim(0.5, 1.0)
+    auroc_ax.set_ylabel("AUROC")
+
+    handles, labels = ax.get_legend_handles_labels()
+    auroc_handles, auroc_labels = auroc_ax.get_legend_handles_labels()
+    ax.legend(
+        handles + auroc_handles,
+        labels + auroc_labels,
+        frameon=False,
+        loc="upper left",
+    )
+
+    # --- Right panel: calibration error against accuracy ---
+    ax = axes[1]
+    cal = df.sort_values("acc")
+    for metric, label, color in [
+        ("ece", "ECE", "#D66853"),
+        ("brier", "Brier score", "#C08A2E"),
+    ]:
+        ax.fill_between(
+            cal["acc"],
+            cal[f"{metric}_ci_lower"],
+            cal[f"{metric}_ci_upper"],
+            color=color,
+            alpha=0.18,
+            linewidth=0,
+        )
+        ax.plot(
+            cal["acc"],
+            cal[metric],
+            color=color,
+            marker="o",
+            markersize=7,
+            markeredgecolor="white",
+            markeredgewidth=0.8,
+            linewidth=2.4,
+            label=label,
+        )
+    ax.set_xlim(0.2, 1.0)
+    ax.set_ylim(0.0, 0.8)
+    ax.set_xlabel("Accuracy")
+    ax.set_ylabel("Calibration error")
+    ax.grid(True, linestyle=":", alpha=0.6)
+    ax.set_axisbelow(True)
+    ax.legend(frameon=False, loc="center right")
+
+    # Budget caps on a secondary axis, aligned with the accuracy of each run.
+    budget_axis = ax.secondary_xaxis("top")
+    budget_axis.set_xticks(cal["acc"])
+    budget_axis.set_xticklabels(cal["budget_label"], fontsize=8)
+    budget_axis.set_xlabel("Thinking budget", fontsize=9)
+    budget_axis.tick_params(axis="x", length=3)
+
+    fig.suptitle(
+        "Qwen3-8B on GSM8K: dose-response to the thinking budget (verbalized confidence)",
+        weight="bold",
+        y=1.02,
+    )
+    plt.tight_layout()
+    return fig
+
+
+@app.function
+def plot_calibration_vs_accuracy(plot_df, figsize=(7.6, 5.4), dpi=110):
+    """Calibration error against accuracy across thinking budgets.
+
+    The dashed line is the ECE/Brier expected if every prediction carried
+    maximal confidence ($1 - \\mathrm{Acc}$). ECE and Brier lying on it means the
+    calibration gain is an accuracy gain, not better uncertainty expression.
+    AUROC is included to show that discrimination follows a different path.
+    """
+    df = label_thinking_budget(plot_df)
+
+    series = [
+        ("ece", "ECE", "#D66853", "-", "o"),
+        ("brier", "Brier score", "#C08A2E", "-", "o"),
+        ("auc_roc", "AUROC", "#6C9A8B", ":", "s"),
+    ]
+
+    fig, ax = plt.subplots(figsize=figsize, dpi=dpi)
+
+    accs = np.linspace(0.2, 1.0, 100)
+    ax.plot(
+        accs,
+        1 - accs,
+        color="gray",
+        linestyle="--",
+        linewidth=1.7,
+        alpha=0.9,
+        label="Maximally confident reference ($1 - \\mathrm{Acc}$)",
+    )
+
+    for metric, label, color, linestyle, marker in series:
+        ax.fill_between(
+            df["acc"],
+            df[f"{metric}_ci_lower"],
+            df[f"{metric}_ci_upper"],
+            color=color,
+            alpha=0.15,
+            linewidth=0,
+        )
+        ax.plot(
+            df["acc"],
+            df[metric],
+            color=color,
+            marker=marker,
+            markersize=8,
+            markeredgecolor="white",
+            markeredgewidth=0.9,
+            linewidth=2.4,
+            linestyle=linestyle,
+            label=label,
+        )
+
+    ax.set_xlim(0.2, 1.0)
+    ax.set_ylim(0, 0.8)
+    ax.set_xlabel("Accuracy")
+    ax.set_ylabel("Metric value")
+    ax.grid(True, linestyle=":", alpha=0.6)
+    ax.set_axisbelow(True)
+    ax.legend(frameon=False, loc="lower left", fontsize=9)
+    ax.set_title(
+        "Calibration tracks accuracy, discrimination does not",
+        weight="bold",
+        fontsize=12,
+    )
+
+    # Budget caps on a secondary axis, aligned with the accuracy of each run.
+    budget_axis = ax.secondary_xaxis("top")
+    budget_axis.set_xticks(df["acc"])
+    budget_axis.set_xticklabels(df["budget_label"], fontsize=8)
+    budget_axis.set_xlabel("Thinking budget", fontsize=9)
+    budget_axis.tick_params(axis="x", length=3)
+
+    plt.tight_layout()
+    return fig
+
+
+@app.function
+def export_thesis_artifacts(
+    main_plot_df,
+    main_df,
+    prompt_types_metric_df,
+    thinking_comp_plot_df,
+    metric_mapping,
+    out_dir=None,
+):
     """Write the bootstrapped metrics CSVs and thesis figures to results/."""
     from src.utils import repo_root
 
@@ -824,15 +1018,42 @@ def export_thesis_artifacts(main_plot_df, main_df, metric_mapping, out_dir=None)
     eight["model"] = "Qwen3-8B"
     eight.to_csv(tables_dir / "qwen8b_metrics.csv", index=False)
 
+    prompt_types_metric_df.to_csv(
+        tables_dir / "prompt_type_metrics_raw.csv", index=False
+    )
+
+    thinking_comp_plot_df.to_csv(
+        tables_dir / "thinking_comp_metrics_raw.csv", index=False
+    )
+
+    # --- Thinking-budget dose-response figures ---
+    budget_fig = plot_thinking_budget_curves(thinking_comp_plot_df)
+    budget_fig.savefig(figures_dir / "qwen_thinking_budget.png", bbox_inches="tight")
+    plt.close(budget_fig)
+
+    accuracy_fig = plot_calibration_vs_accuracy(thinking_comp_plot_df)
+    accuracy_fig.savefig(
+        figures_dir / "qwen_thinking_vs_accuracy.png", bbox_inches="tight"
+    )
+    plt.close(accuracy_fig)
+
     # --- Metric vs model size figures (one per metric, 3 dataset panels) ---
-    for metric in ["ece", "brier", "auc_roc", "ap_errors"]:
+    # Error-detection AP is plotted normalized (ap_errors / (1 - acc)), so the
+    # random baseline sits at 1.0 for every dataset and model size.
+    metric_files = {
+        "ece": "qwen_ece.png",
+        "brier": "qwen_brier.png",
+        "auc_roc": "qwen_auc_roc.png",
+        "ap_errors_norm": "qwen_ap_errors.png",
+    }
+    for metric, filename in metric_files.items():
         fig = plot_metric_vs_size(
             main_plot_df,
             metric,
             metric_label=metric_mapping[metric],
             title=f"{metric_mapping[metric]} across Model Sizes",
         )
-        fig.savefig(figures_dir / f"qwen_{metric}.png", bbox_inches="tight")
+        fig.savefig(figures_dir / filename, bbox_inches="tight")
         plt.close(fig)
 
     # --- Reliability diagrams per dataset, all model sizes (verb | log) ---
@@ -911,10 +1132,22 @@ def _():
 
 
 @app.cell(hide_code=True)
-def _(export_checkbox, export_thesis_artifacts, main_df, main_plot_df, metric_mapping):
+def _(
+    export_checkbox,
+    export_thesis_artifacts,
+    main_df,
+    main_plot_df,
+    prompt_types_metric_df,
+    thinking_comp_plot_df,
+    metric_mapping,
+):
     if export_checkbox.value:
         _tables_dir, _figures_dir = export_thesis_artifacts(
-            main_plot_df, main_df, metric_mapping
+            main_plot_df,
+            main_df,
+            prompt_types_metric_df,
+            thinking_comp_plot_df,
+            metric_mapping,
         )
         mo.md(f"Exported to `{_tables_dir}` and `{_figures_dir}`.")
     export_checkbox
@@ -928,6 +1161,7 @@ def _():
         "brier": "Brier Score",
         "ap_success": "Average Precision (Success)",
         "ap_errors": "Average Precision (Errors)",
+        "ap_errors_norm": "Normalized Average Precision (Errors)",
         "auc_roc": "AUROC",
         "acc": "Accuracy",
         "d_ece": "Discretized ECE (verbalized)",
