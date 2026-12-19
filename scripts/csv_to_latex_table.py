@@ -9,7 +9,7 @@ Defaults reproduce `verb_metrics_full.csv` -> `verb_metrics_full.tex`.
 
 Usage:
     python csv_to_latex_table.py verb_metrics_full.csv --output verb_metrics_full.tex
-    python csv_to_latex_table.py verb_metrics_full.csv --columns ece brier nll --output subset.tex
+    python csv_to_latex_table.py verb_metrics_full.csv --columns ece brier auc_roc --output subset.tex
     python csv_to_latex_table.py human_eval.csv --section dataset --subgroup model --label col --output out.tex
 """
 
@@ -44,11 +44,12 @@ def fmt_value(metric: Metric, value: float, percent_sign: bool = True) -> str:
 
 
 DEFAULT_METRICS = [
+    # NLL is deliberately not offered: it needs the probability of the true class,
+    # which verbalized confidence does not provide (thesis, Section 3.3).
     Metric("acc", "Acc. $\\uparrow$", "max", ndigits=1, as_percent=True),
     Metric("ece", "ECE $\\downarrow$", "min"),
     Metric("d_ece", "D-ECE $\\downarrow$", "min"),
     Metric("brier", "Brier $\\downarrow$", "min"),
-    Metric("nll", "NLL $\\downarrow$", "min"),
     Metric("auc_roc", "AUROC $\\uparrow$", "max"),
     Metric("ap_errors", "AP (Err.) $\\uparrow$", "max"),
     Metric("ap_errors_norm", "AP $\\uparrow$", "max"),
@@ -113,6 +114,7 @@ def build_table(
     label: str,
     note: str,
     label_header: str = "Prompt",
+    subgroup_order: list[str] | None = None,
     font: str | None = None,
     tabcolsep: float | None = None,
 ) -> str:
@@ -139,8 +141,12 @@ def build_table(
     lines.append("\\endlastfoot")
 
     section_order = list(dict.fromkeys(df[section_col].tolist()))
-    subgroup_order = list(dict.fromkeys(df[subgroup_col].tolist()))
-    single_subgroup = len(subgroup_order) <= 1
+    seen_subgroups = list(dict.fromkeys(df[subgroup_col].tolist()))
+    # explicit order first, remaining values appended in order of appearance
+    subgroups = [s for s in (subgroup_order or []) if s in set(seen_subgroups)] + [
+        s for s in seen_subgroups if s not in (subgroup_order or [])
+    ]
+    single_subgroup = len(subgroups) <= 1
     prompt_order = [p for p in prompt_order if p in set(df[prompt_col])] + [
         p for p in dict.fromkeys(df[prompt_col].tolist()) if p not in prompt_order
     ]
@@ -155,7 +161,7 @@ def build_table(
         lines.append(f"\\cmidrule{{1-{n_cols}}}")
         first_section = False
 
-        for i, subgroup in enumerate(subgroup_order):
+        for i, subgroup in enumerate(subgroups):
             subgroup_df = section_df[section_df[subgroup_col] == subgroup]
             if subgroup_df.empty:
                 continue
@@ -163,7 +169,8 @@ def build_table(
             if not single_subgroup:
                 if i > 0:
                     lines.append("\\addlinespace")
-                lines.append(f"\\multicolumn{{{n_cols}}}{{l}}{{\\textit{{{group_column_value(subgroup)}}}}} \\\\")
+                header = group_column_value(subgroup)
+                lines.append(f"\\multicolumn{{{n_cols}}}{{l}}{{\\textit{{{header}}}}} \\\\")
 
             # best (min or max) estimate per metric within this subgroup
             best = {
@@ -218,6 +225,13 @@ def resolve_metrics(names: list[str] | None) -> list[Metric]:
     return result
 
 
+def split_list(value: str | None) -> list[str]:
+    """Parse a comma-separated CLI list (None -> empty list)."""
+    if not value:
+        return []
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Turn a metrics CSV into a LaTeX longtable."
@@ -228,7 +242,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--columns",
         nargs="*",
         default=None,
-        help="metric columns to include, e.g. 'acc ece brier nll auc_roc' (default: all)",
+        help="metric columns to include, e.g. 'acc ece brier auc_roc' (default: all)",
     )
     parser.add_argument("--section", default=DEFAULT_SECTION_COL,
                         help=f"column used for the bold section headers (default: {DEFAULT_SECTION_COL})")
@@ -238,6 +252,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help=f"column used for row labels (default: {DEFAULT_PROMPT_COL})")
     parser.add_argument("--label-header", default="Prompt",
                         help="header text for the row-label column (default: 'Prompt')")
+    parser.add_argument("--subgroup-order", default=None,
+                        help="comma-separated subgroup values in display order "
+                             "(default: order of appearance in the CSV)")
     parser.add_argument("--font", choices=["small", "footnotesize", "scriptsize"],
                         default=None,
                         help="shrink the whole table to this font size")
@@ -284,6 +301,7 @@ def main(argv: list[str] | None = None) -> int:
         label=label,
         note=None if args.no_note else note,
         label_header=args.label_header,
+        subgroup_order=split_list(args.subgroup_order),
         font=args.font,
         tabcolsep=args.tabcolsep,
     )

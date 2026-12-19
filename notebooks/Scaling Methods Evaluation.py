@@ -33,7 +33,6 @@ def _():
     metric_mapping = {
         "ece": "ECE",
         "brier": "Brier",
-        "nll": "NLL",
         "auc_roc": "AUROC",
         "ap_errors": "AP (errors)",
         "ap_success": "AP (success)",
@@ -393,7 +392,7 @@ def _(metric_mapping, summary_df):
     formatted = format_summary(
         summary_df,
         ["dataset", "model", "prompt", "method"],
-        ["ece", "brier", "nll", "auc_roc", "ap_errors"],
+        ["ece", "brier", "auc_roc", "ap_errors"],
     )
     mo.ui.table(formatted, page_size=15, label="Per-run metrics (mean ± SE)")
     return
@@ -406,7 +405,9 @@ def _():
 
     - **ECE**: mean |confidence − accuracy|. Lower is better; raw confidence is badly
       miscalibrated (ECE 0.09–0.60 across runs).
-    - **Brier / NLL**: proper scoring rules — reward both calibration and sharpness.
+    - **Brier**: a proper scoring rule that rewards both calibration and sharpness. NLL is
+      not reported, because verbalized confidence supplies no probability for the true
+      class when the prediction is wrong.
     - **AUROC / AP (errors)**: ranking quality of the confidence score. Monotone scaling
       (Platt, temperature, isotonic) preserves the ranking, so these should not change
       much — see the ranking section for the exact cost.

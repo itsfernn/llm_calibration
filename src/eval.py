@@ -14,6 +14,7 @@ from joblib import Parallel, delayed
 from sklearn.model_selection import StratifiedKFold
 
 from . import scaling
+from .cache import disk_cache
 from .metrics import calculate_metrics
 
 SCALING_METHODS = ["none", "histogram", "isotonic", "platt", "temperature"]
@@ -21,7 +22,6 @@ SCALING_METHODS = ["none", "histogram", "isotonic", "platt", "temperature"]
 METRIC_COLUMNS = [
     "acc",
     "brier",
-    "nll",
     "ece",
     "auc_roc",
     "ap_success",
@@ -87,8 +87,13 @@ def fold_metrics(folds, n_bins: int = 10) -> list[dict]:
     ]
 
 
+@disk_cache
 def _bootstrap_fold(fold_probs, fold_y, n_bootstrap, seed, n_bins):
-    """Bootstrap-resample one test fold and recompute metrics on each resample."""
+    """Bootstrap-resample one test fold and recompute metrics on each resample.
+
+    Memoized on disk (see :mod:`src.cache`): the CV grid recomputes the same
+    fold profiles for every notebook launch otherwise.
+    """
     rng = np.random.default_rng(seed)
     n = len(fold_y)
     rows = []

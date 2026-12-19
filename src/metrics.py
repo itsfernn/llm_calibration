@@ -12,9 +12,10 @@ from netcal.metrics import ECE
 from sklearn.metrics import (
     average_precision_score,
     brier_score_loss,
-    log_loss,
     roc_auc_score,
 )
+
+from .cache import disk_cache
 
 
 def verbalized_calibration_error(y_true, y_conf):
@@ -89,7 +90,8 @@ def calculate_metrics(y_true, y_conf, ece="binned", n_bins=10):
     metrics["ap_errors"] = average_precision_score(1 - y_true, 1 - y_conf)
     metrics["auc_roc"] = roc_auc_score(y_true, y_conf)
     metrics["acc"] = y_true.mean()
-    # metrics["nll"] = log_loss(y_true, y_conf) # remove
+    # No NLL: it needs the probability the model assigns to the *true* class, which
+    # verbalized confidence does not supply when the prediction is wrong.
 
     # Normalized AP: min-max rescaling against the random-ranker baseline.
     # Target y = 1 for CORRECT predictions (prevalence = acc).
@@ -109,6 +111,7 @@ def _single_bootstrap(seed, y_true, y_conf, ece, n_bins, num_samples):
     return calculate_metrics(y_true[idx], y_conf[idx], ece=ece, n_bins=n_bins)
 
 
+@disk_cache
 def bootstrap_metrics(
     y_true,
     y_conf,
@@ -122,6 +125,9 @@ def bootstrap_metrics(
 
     Runs :func:`calculate_metrics` on ``n_bootstrap`` resamples of the data
     (parallel, reproducible via ``seed``).
+
+    Results are memoized on disk (see :mod:`src.cache`): identical inputs and
+    parameters are served from the cache instead of being resampled again.
 
     Returns a dict with ``<metric>``, ``<metric>_ci_lower``, ``<metric>_ci_upper``
     and ``<metric>_se`` for each metric of :func:`calculate_metrics`.

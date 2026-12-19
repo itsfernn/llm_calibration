@@ -8,6 +8,7 @@ notebooks/legacy/
 out_runs
 
 # caches and runtime state
+.cache/
 __pycache__/
 .ipynb_checkpoints/
 cache/

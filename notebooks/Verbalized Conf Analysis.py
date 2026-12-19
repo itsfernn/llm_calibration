@@ -795,7 +795,6 @@ def _():
         "ap_errors": "Average Precision (Errors)",
         "auc_roc": "AUROC",
         "acc": "Accuracy",
-        "nll": "Negative Log-Likelihood (NLL)",
     }
     return metric_mapping, prompt_mapping
 

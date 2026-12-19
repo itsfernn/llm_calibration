@@ -14,6 +14,7 @@ The original experiment code is archived separately in `code-legacy/`
 src/            Reusable library used by the notebooks
   metrics.py    Single source of truth for metrics: calculate_metrics (ece=
                 "binned" | "discrete" | "both"), bootstrap_metrics (+ CIs)
+  cache.py      Disk cache (@disk_cache) memoizing bootstrap_metrics / CV fold bootstraps
   scaling.py    Post-hoc scaling methods (histogram, isotonic, Platt, temperature, LR)
   plot.py       Reliability diagrams and calibration plots
   eval.py       CV evaluation of scaling methods + transfer analysis (src/eval.py)
@@ -50,6 +51,11 @@ scripts/
   csv_to_latex_table.py   Convert a metrics CSV into a LaTeX longtable (thesis tables)
   prepare_mhqa_tables.py  Add normalized error-detection AP to verb_metrics_full.csv
   prepare_qwen_tables.py  Build the thesis table CSVs from the raw Qwen3 metrics
+  make_qwen_fewshot_table.py  Regenerate thesis/assets/tables/qwen_fewshot_comp.tex
+                          (few-shot post-training table, blocks = verb/log channel)
+  make_verb_conf_metric_plots.py  Bubble plots (ECE/Brier/AUROC/AP) for the MHQA runs,
+                          mirrored into thesis/assets/
+  prompt_type_significance.py  Paired significance tests for the prompt-type effect
 ```
 
 ## Setup
@@ -73,6 +79,28 @@ uv run marimo edit notebooks/Scaling\ Methods\ Evaluation.py
 All notebooks resolve data paths relative to the repo root, so they work regardless
 of where marimo is launched from.
 
+## Caching
+
+Bootstrap resampling dominates the runtime of the evaluation code, so the
+bootstrap entry points are memoized on disk via `src.cache.disk_cache`:
+
+- `src.metrics.bootstrap_metrics` (MHQA, Qwen and few-shot analyses)
+- `src.eval._bootstrap_fold` (the CV grid of the scaling notebook)
+- `experiments/qwen/analyze_fewshot.run_metrics` and the paired
+  bootstrap/permutation tests in `scripts/prompt_type_significance.py`
+
+Entries live in `code2/.cache/` (git-ignored) and are keyed by a fingerprint of
+`src/` plus a content hash of the arguments, so metrics are recomputed only when
+the data, the parameters, or the metric definitions change. Entries from an older
+`src/` fingerprint are never read again but stay on disk until `disk_cache.clear()`.
+
+```bash
+uv run python -c "import src.cache as c; print(c.disk_cache.info())"   # entries + size
+uv run python -c "import src.cache as c; c.disk_cache.clear()"         # purge
+CALIB_DISABLE_CACHE=1 uv run ...      # bypass the cache for one run
+CALIB_CACHE_VERBOSE=1 uv run ...      # print hits/misses
+```
+
 ## Regenerating results
 
 - MHQA run data → `experiments/mhqa/run.py` (needs API keys)
@@ -81,6 +109,10 @@ of where marimo is launched from.
   - MHQA table CSV → `scripts/prepare_mhqa_tables.py` (adds `ap_errors_norm`)
   - Qwen3 table CSVs → `scripts/prepare_qwen_tables.py` (also writes the
     reasoning-effort endpoint CSV used by the main-text table)
+  - Few-shot post-training table → `scripts/make_qwen_fewshot_table.py`
+    (writes `thesis/assets/tables/qwen_fewshot_comp.tex`; the verb/log confidence
+    channels are the table blocks, `--subgroup-order`/`--subgroup-labels` of
+    `csv_to_latex_table.py` control the block order and labels)
 - Figures → the marimo notebooks save plots into `results/figures/`
 
 ## Data provenance & known quirks

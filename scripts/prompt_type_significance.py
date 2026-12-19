@@ -30,6 +30,7 @@ from scipy.stats import binomtest, norm
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from src.cache import disk_cache  # noqa: E402
 from src.metrics import calculate_metrics  # noqa: E402
 
 DATA = ROOT / "data" / "qwen" / "gsm8k" / "additional"
@@ -79,18 +80,26 @@ def mcnemar(a: pd.DataFrame, b: pd.DataFrame) -> tuple[int, int, float]:
     return n01, n10, binomtest(n01, n01 + n10, 0.5).pvalue
 
 
+@disk_cache
 def paired_bootstrap(
-    a: pd.DataFrame, b: pd.DataFrame, metric: str
+    a: pd.DataFrame,
+    b: pd.DataFrame,
+    metric: str,
+    n_bootstrap: int = N_BOOTSTRAP,
+    seed: int = SEED,
 ) -> tuple[float, float, float, float, float]:
-    """Paired bootstrap of metric(a) - metric(b) over the same question resamples."""
-    rng = np.random.default_rng(SEED)
+    """Paired bootstrap of metric(a) - metric(b) over the same question resamples.
+
+    Memoized on disk (see :mod:`src.cache`).
+    """
+    rng = np.random.default_rng(seed)
     n = len(a)
-    diffs = np.empty(N_BOOTSTRAP)
+    diffs = np.empty(n_bootstrap)
     ya = a["y_true"].to_numpy()
     ca = a["y_conf"].to_numpy()
     yb = b["y_true"].to_numpy()
     cb = b["y_conf"].to_numpy()
-    for i in range(N_BOOTSTRAP):
+    for i in range(n_bootstrap):
         s = rng.integers(0, n, n)
         ma = calculate_metrics(ya[s], ca[s], ece="discrete")[metric]
         mb = calculate_metrics(yb[s], cb[s], ece="discrete")[metric]
@@ -102,6 +111,7 @@ def paired_bootstrap(
     return mean, se, lo, hi, p
 
 
+@disk_cache
 def permutation_test(
     df: pd.DataFrame, metric: str, n: int = N_BOOTSTRAP, seed: int = SEED
 ) -> tuple[float, float, float, float]:
@@ -109,6 +119,7 @@ def permutation_test(
 
     Scores are shuffled across questions, so the null keeps the accuracy and the
     tie structure of the observed scores. One-sided: higher AUROC / AP is better.
+    Memoized on disk (see :mod:`src.cache`).
     """
     y = df["y_true"].to_numpy()
     c = df["y_conf"].to_numpy()
